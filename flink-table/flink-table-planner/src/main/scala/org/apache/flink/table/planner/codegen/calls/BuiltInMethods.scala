@@ -373,7 +373,7 @@ object BuiltInMethods {
     "extractFromTimestamp",
     classOf[TimeUnitRange],
     classOf[TimestampData],
-    classOf[TimeZone])
+    classOf[Long])
 
   val TIMESTAMP_FLOOR_TIME_ZONE = Types.lookupMethod(
     classOf[DateTimeUtils],

@@ -22,6 +22,7 @@ import org.apache.flink.table.planner.codegen.{CodeGeneratorContext, CodeGenExce
 import org.apache.flink.table.planner.codegen.CodeGenUtils._
 import org.apache.flink.table.planner.codegen.GenerateUtils.generateCallIfArgsNotNull
 import org.apache.flink.table.types.logical.{LogicalType, LogicalTypeRoot}
+import org.apache.flink.table.utils.DateTimeUtils
 import org.apache.flink.table.utils.DateTimeUtils.{TimeUnit, TimeUnitRange}
 
 import java.lang.reflect.Method
@@ -34,6 +35,24 @@ class ExtractCallGen(method: Method) extends MethodCallGen(method) {
       returnType: LogicalType): GeneratedExpression = {
     val unit = getEnum(operands.head).asInstanceOf[TimeUnitRange].startUnit
     val tpe = operands(1).resultType
+    if (tpe.is(LogicalTypeRoot.TIMESTAMP_WITH_LOCAL_TIME_ZONE)) {
+      val offset = addReusableSessionTimeZoneOffset(ctx)
+      unit match {
+        case TimeUnit.HOUR | TimeUnit.MINUTE | TimeUnit.SECOND | TimeUnit.MILLISECOND =>
+          return generateCallIfArgsNotNull(ctx, returnType, operands) {
+            terms =>
+              val millis = s"${terms(1)}.getMillisecond()"
+              s"(($millis + $offset($millis)) % ${getFactor(unit)}L) / " +
+                s"${unit.multiplier.intValue()}"
+          }
+        case _ =>
+      }
+      return generateCallIfArgsNotNull(ctx, returnType, operands) {
+        terms =>
+          s"${qualifyMethod(method)}(${terms.head}, ${terms(1)}, " +
+            s"$offset(${terms(1)}.getMillisecond()))"
+      }
+    }
     unit match {
       case TimeUnit.YEAR | TimeUnit.MONTH | TimeUnit.DAY | TimeUnit.QUARTER | TimeUnit.DOY |
           TimeUnit.ISOYEAR | TimeUnit.DOW | TimeUnit.ISODOW | TimeUnit.WEEK | TimeUnit.DECADE |
@@ -125,6 +144,40 @@ class ExtractCallGen(method: Method) extends MethodCallGen(method) {
           }
         }
     }
+  }
+
+  /**
+   * Adds a method that returns the offset of the session time zone at an epoch millisecond. The
+   * offset is cached until the next transition of the zone.
+   */
+  private def addReusableSessionTimeZoneOffset(ctx: CodeGeneratorContext): String = {
+    val timeZone = ctx.addReusableSessionTimeZone()
+    val Seq(offsetMethod, rules, validFrom, validTo, offset) = newNames(
+      ctx,
+      "timeZoneOffset",
+      "timeZoneRules",
+      "timeZoneOffsetValidFrom",
+      "timeZoneOffsetValidTo",
+      "cachedTimeZoneOffset")
+    ctx.addReusableMember(
+      s"""
+         |private final java.time.zone.ZoneRules $rules =
+         |    $timeZone.toZoneId().getRules();
+         |private long $validFrom = Long.MAX_VALUE;
+         |private long $validTo = Long.MIN_VALUE;
+         |private long $offset;
+         |
+         |private long $offsetMethod(long millis) {
+         |  if (millis < $validFrom || millis >= $validTo) {
+         |    $offset = $rules.getOffset(java.time.Instant.ofEpochMilli(millis))
+         |        .getTotalSeconds() * 1000L;
+         |    $validFrom = millis;
+         |    $validTo = ${className[DateTimeUtils]}.nextTransitionMillis($rules, millis);
+         |  }
+         |  return $offset;
+         |}
+         |""".stripMargin)
+    offsetMethod
   }
 
   private def getFactor(unit: TimeUnit): Long = {

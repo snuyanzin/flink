@@ -220,6 +220,29 @@ public class BinaryVariantInternalBuilder {
      * length)}.
      */
     public void appendString(byte[] utf8, int offset, int length) {
+        writeStringHeader(length);
+        System.arraycopy(utf8, offset, writeBuffer, writePos, length);
+        writePos += length;
+    }
+
+    // Like `appendString(String)` for `chars[offset, offset + length)`, without the String when
+    // the chars are ASCII.
+    private void appendString(char[] chars, int offset, int length) {
+        final int end = offset + length;
+        for (int i = offset; i < end; i++) {
+            if (chars[i] >= 0x80) {
+                appendString(new String(chars, offset, length));
+                return;
+            }
+        }
+        writeStringHeader(length);
+        for (int i = offset; i < end; i++) {
+            writeBuffer[writePos++] = (byte) chars[i];
+        }
+    }
+
+    // Writes the header of a string of `length` UTF-8 bytes and reserves room for the bytes.
+    private void writeStringHeader(int length) {
         boolean longStr = length > MAX_SHORT_STR_SIZE;
         checkCapacity(1 + (longStr ? U32_SIZE : 0) + length);
         if (longStr) {
@@ -229,8 +252,6 @@ public class BinaryVariantInternalBuilder {
         } else {
             writeBuffer[writePos++] = shortStrHeader(length);
         }
-        System.arraycopy(utf8, offset, writeBuffer, writePos, length);
-        writePos += length;
     }
 
     public void appendNull() {
@@ -485,15 +506,19 @@ public class BinaryVariantInternalBuilder {
     // modified.
     // In either case, return the id of the key.
     public int addKey(String key) {
-        int id;
-        if (dictionary.containsKey(key)) {
-            id = dictionary.get(key);
-        } else {
-            id = dictionaryKeys.size();
-            dictionary.put(key, id);
-            dictionaryKeys.add(encodeKey(key));
+        return addKey(key, null);
+    }
+
+    // Like `addKey(String)`, with the UTF-8 bytes of `key` if the caller has them.
+    private int addKey(String key, @Nullable byte[] encodedKey) {
+        final Integer id = dictionary.get(key);
+        if (id != null) {
+            return id;
         }
-        return id;
+        final int newId = dictionaryKeys.size();
+        dictionary.put(key, newId);
+        dictionaryKeys.add(encodedKey == null ? encodeKey(key) : encodedKey);
+        return newId;
     }
 
     // Return the current write position of the variant builder. It is used together with
@@ -506,6 +531,14 @@ public class BinaryVariantInternalBuilder {
     // since the field records the current write position as its offset.
     public void addField(ArrayList<FieldEntry> fields, int start, String key) {
         fields.add(new FieldEntry(addKey(key), writePos - start));
+    }
+
+    /**
+     * Like {@link #addField(ArrayList, int, String)}, with {@code encodedKey} as the UTF-8 bytes of
+     * {@code key}. The builder keeps the array, so the caller must not change it.
+     */
+    public void addField(ArrayList<FieldEntry> fields, int start, String key, byte[] encodedKey) {
+        fields.add(new FieldEntry(addKey(key, encodedKey), writePos - start));
     }
 
     // Finish writing a variant object after all of its fields have already been written. The
@@ -525,7 +558,9 @@ public class BinaryVariantInternalBuilder {
     // - otherwise, throw an exception.
     public void finishWritingObject(int start, ArrayList<FieldEntry> fields) {
         int size = fields.size();
-        fields.sort(keyOrder);
+        if (size > 1) {
+            fields.sort(keyOrder);
+        }
         int maxId = size == 0 ? 0 : fields.get(0).id;
         if (allowDuplicateKeys) {
             int distinctPos = 0;
@@ -836,7 +871,7 @@ public class BinaryVariantInternalBuilder {
                 // decoding checks UTF-8 and the length
                 final char[] chars = parser.getTextCharacters();
                 if (build) {
-                    appendString(new String(chars, parser.getTextOffset(), parser.getTextLength()));
+                    appendString(chars, parser.getTextOffset(), parser.getTextLength());
                 }
                 break;
             case VALUE_NUMBER_INT:

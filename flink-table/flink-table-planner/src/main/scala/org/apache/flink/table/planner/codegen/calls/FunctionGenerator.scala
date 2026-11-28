@@ -212,7 +212,7 @@ class FunctionGenerator private (tableConfig: ReadableConfig) {
   addSqlFunction(
     EXTRACT,
     Seq(SYMBOL, TIMESTAMP_WITH_LOCAL_TIME_ZONE),
-    new MethodCallGen(BuiltInMethods.EXTRACT_FROM_TIMESTAMP_TIME_ZONE))
+    new ExtractCallGen(BuiltInMethods.EXTRACT_FROM_TIMESTAMP_TIME_ZONE))
 
   addSqlFunction(
     EXTRACT,

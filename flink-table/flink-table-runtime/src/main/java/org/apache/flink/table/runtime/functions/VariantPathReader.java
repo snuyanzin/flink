@@ -53,7 +53,7 @@ public final class VariantPathReader implements Serializable {
     private static final long serialVersionUID = 1L;
 
     // read-only, so the reader is stateless
-    private final Node root = new Node();
+    private final Node root = new Node(null);
 
     /**
      * @param paths the steps of each path: a {@link String} for {@code [key]}, a 0-based {@link
@@ -128,7 +128,7 @@ public final class VariantPathReader implements Serializable {
                     final Node child = node == null ? null : node.fields.get(name);
                     if (child != null) {
                         // the builder keeps the last of duplicate keys
-                        builder.addField(fields, start, name);
+                        builder.addField(fields, start, name, child.encodedKey);
                     }
                     read(parser, child, depth + 1);
                 }
@@ -195,14 +195,22 @@ public final class VariantPathReader implements Serializable {
 
         private final Map<String, Node> fields = new HashMap<>();
         private final Map<Integer, Node> elements = new HashMap<>();
+        // the UTF-8 bytes of the key that leads to this node, so a parse doesn't encode it again
+        @Nullable private final byte[] encodedKey;
         // a path ends here
         private boolean isEnd;
 
+        private Node(@Nullable byte[] encodedKey) {
+            this.encodedKey = encodedKey;
+        }
+
         private Node child(Object step) {
             if (step instanceof Integer) {
-                return elements.computeIfAbsent((Integer) step, ignored -> new Node());
+                return elements.computeIfAbsent((Integer) step, ignored -> new Node(null));
             }
-            return fields.computeIfAbsent(storedKey((String) step), ignored -> new Node());
+            return fields.computeIfAbsent(
+                    storedKey((String) step),
+                    key -> new Node(key.getBytes(StandardCharsets.UTF_8)));
         }
     }
 }

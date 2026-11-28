@@ -46,6 +46,8 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.TemporalAccessor;
+import java.time.zone.ZoneOffsetTransition;
+import java.time.zone.ZoneRules;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -1089,7 +1091,17 @@ public class DateTimeUtils {
     private static final TimestampType REUSE_TIMESTAMP_TYPE = new TimestampType(9);
 
     public static long extractFromTimestamp(TimeUnitRange range, TimestampData ts, TimeZone tz) {
-        return convertExtract(range, ts, REUSE_TIMESTAMP_TYPE, tz);
+        return convertExtract(range, ts, REUSE_TIMESTAMP_TYPE, tz.getOffset(ts.getMillisecond()));
+    }
+
+    public static long extractFromTimestamp(TimeUnitRange range, TimestampData ts, long offset) {
+        return convertExtract(range, ts, REUSE_TIMESTAMP_TYPE, offset);
+    }
+
+    /** The epoch millisecond of the first transition after {@code millis}, if there is one. */
+    public static long nextTransitionMillis(ZoneRules rules, long millis) {
+        final ZoneOffsetTransition next = rules.nextTransition(Instant.ofEpochMilli(millis));
+        return next == null ? Long.MAX_VALUE : next.toEpochSecond() * MILLIS_PER_SECOND;
     }
 
     public static long extractFromDate(TimeUnitRange range, long date) {
@@ -1209,11 +1221,10 @@ public class DateTimeUtils {
     }
 
     private static long convertExtract(
-            TimeUnitRange range, TimestampData ts, LogicalType type, TimeZone tz) {
+            TimeUnitRange range, TimestampData ts, LogicalType type, long offset) {
         TimeUnit startUnit = range.startUnit;
         long millisecond = ts.getMillisecond();
         int nanoOfMillisecond = ts.getNanoOfMillisecond();
-        long offset = tz.getOffset(millisecond);
         long utcTs = millisecond + offset;
 
         switch (startUnit) {
@@ -1261,6 +1272,14 @@ public class DateTimeUtils {
                 } else {
                     throw new TableException(startUnit + " for " + type + " is unsupported now.");
                 }
+            case HOUR:
+                return (utcTs % MILLIS_PER_DAY) / MILLIS_PER_HOUR;
+            case MINUTE:
+                return (utcTs % MILLIS_PER_HOUR) / MILLIS_PER_MINUTE;
+            case SECOND:
+                return (utcTs % MILLIS_PER_MINUTE) / MILLIS_PER_SECOND;
+            case MILLISECOND:
+                return utcTs % MILLIS_PER_SECOND;
             default:
                 // fall through
         }
