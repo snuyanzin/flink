@@ -151,18 +151,17 @@ jobs:
         sudo apt-get install -y bc libapr1
       displayName: Prepare E2E run
       condition: not(eq(variables['SKIP'], '1'))
-    # Reuse the artifact from compile_e2e; -Dmaven.clean.skip keeps the unpacked classes so Maven only re-jars and assembles the dist.
+    # Reuse the dist and Flink jars from compile_e2e so run-nightly-tests builds only the e2e modules, no Flink rebuild.
     - task: DownloadPipelineArtifact@2
       inputs:
         path: $(FLINK_ARTIFACT_DIR)
         artifact: FlinkE2EArtifact-${{parameters.stage_name}}
       condition: not(eq(variables['SKIP'], '1'))
-    - script: ./tools/ci/unpack_build_artifact.sh
-      displayName: "Unpack Build artifact"
-      condition: not(eq(variables['SKIP'], '1'))
-    # MVN_LICENSE_CHECK_ARGS="" skips all QA (convergence, license, structural) and the DEBUG shade logging, which run in the license_check job.
-    - script: MVN_LICENSE_CHECK_ARGS="" ${{parameters.environment}} PROFILE="$PROFILE -Dfast -Pskip-webui-build -Dmaven.clean.skip=true" ./tools/ci/compile_ci.sh
-      displayName: Build Flink
+    - bash: |
+        ln -s $(FLINK_ARTIFACT_DIR)/flink-dist build-target
+        mkdir -p $(MAVEN_CACHE_FOLDER)/org/apache
+        cp -r $(FLINK_ARTIFACT_DIR)/m2/org/apache/flink $(MAVEN_CACHE_FOLDER)/org/apache/
+      displayName: Restore dist and Flink jars
       condition: not(eq(variables['SKIP'], '1'))
     - script: ${{parameters.environment}} FLINK_DIR=`pwd`/build-target ./tools/ci/uploading_watchdog.sh flink-end-to-end-tests/run-nightly-tests.sh ${{parameters.group}}
       displayName: Run e2e tests
