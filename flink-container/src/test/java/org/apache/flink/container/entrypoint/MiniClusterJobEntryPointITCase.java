@@ -274,6 +274,7 @@ class MiniClusterJobEntryPointITCase {
                 assertThat(first.isAlive())
                         .as("the process stays up after the application finishes")
                         .isTrue();
+                awaitApplicationResultCommitted(first, "first");
             } finally {
                 stop(first);
             }
@@ -1322,6 +1323,29 @@ class MiniClusterJobEntryPointITCase {
         }
         printLog(name);
         fail("%s was not created by the %s process within %s.", file, name, TIMEOUT);
+    }
+
+    /** Waits until the application result is persisted, which a restart reads to skip main(). */
+    private void awaitApplicationResultCommitted(Process process, String name) throws Exception {
+        final Path resultStore =
+                tempDir.resolve("ha").resolve("application-result-store").resolve(haClusterId);
+        final long deadline = System.nanoTime() + TIMEOUT.toNanos();
+        while (System.nanoTime() < deadline) {
+            final String[] entries = resultStore.toFile().list();
+            if (entries != null && entries.length > 0) {
+                return;
+            }
+            if (!process.isAlive()) {
+                printLog(name);
+                fail(
+                        "The %s process exited with code %d before committing its application"
+                                + " result.",
+                        name, process.exitValue());
+            }
+            Thread.sleep(POLL_INTERVAL.toMillis());
+        }
+        printLog(name);
+        fail("The %s process did not commit its application result within %s.", name, TIMEOUT);
     }
 
     private boolean zooKeeperNodeExists(String path) throws Exception {
