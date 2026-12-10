@@ -21,6 +21,7 @@ package org.apache.flink.test.scheduling;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.JobManagerOptions.SchedulerType;
 import org.apache.flink.configuration.PipelineOptions;
+import org.apache.flink.configuration.PipelineOptions.ForwardEdgeParallelismMismatchMode;
 import org.apache.flink.core.execution.JobClient;
 import org.apache.flink.runtime.executiongraph.ArchivedExecutionGraph;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
@@ -107,6 +108,37 @@ class ParallelismOverridesITCase {
         final ArchivedExecutionGraph graph = runSourceMapSink(jobConfiguration);
 
         assertThat(graph.getAllVertices().get(MAP_VERTEX_ID).getParallelism()).isEqualTo(3);
+    }
+
+    @TestTemplate
+    void testOverrideWithForwardEdgeMismatchModeFail() throws Exception {
+        startCluster(Collections.emptyMap());
+        final Configuration jobConfiguration = new Configuration();
+        jobConfiguration.set(
+                PipelineOptions.PARALLELISM_OVERRIDES,
+                Collections.singletonMap(MAP_VERTEX_ID.toHexString(), "3"));
+        // The override turns the implicit source -> map forward edge into a parallelism mismatch
+        // the user never introduced, so it must not fail the job under FAIL.
+        jobConfiguration.set(
+                PipelineOptions.FORWARD_EDGE_PARALLELISM_MISMATCH_MODE,
+                ForwardEdgeParallelismMismatchMode.FAIL);
+
+        final ArchivedExecutionGraph graph = runSourceMapSink(jobConfiguration);
+
+        assertThat(graph.getAllVertices().get(MAP_VERTEX_ID).getParallelism()).isEqualTo(3);
+    }
+
+    @TestTemplate
+    void testMinusOneOverrideResetsToDefault() throws Exception {
+        startCluster(Collections.emptyMap());
+        final Configuration jobConfiguration = new Configuration();
+        jobConfiguration.set(
+                PipelineOptions.PARALLELISM_OVERRIDES,
+                Collections.singletonMap(MAP_VERTEX_ID.toHexString(), "-1"));
+
+        final ArchivedExecutionGraph graph = runSourceMapSink(jobConfiguration);
+
+        assertThat(graph.getAllVertices().get(MAP_VERTEX_ID).getParallelism()).isEqualTo(1);
     }
 
     private ArchivedExecutionGraph runSourceMapSink(Configuration jobConfiguration)
