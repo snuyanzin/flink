@@ -21,8 +21,11 @@ package org.apache.flink.test.scheduling;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.JobManagerOptions.SchedulerType;
+import org.apache.flink.configuration.PipelineOptions;
+import org.apache.flink.configuration.PipelineOptions.ForwardEdgeParallelismMismatchMode;
 import org.apache.flink.runtime.executiongraph.AccessExecutionJobVertex;
 import org.apache.flink.runtime.executiongraph.ArchivedExecutionGraph;
+import org.apache.flink.runtime.jobgraph.JobGraph;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.jobmaster.JobResult;
 import org.apache.flink.runtime.minicluster.MiniCluster;
@@ -99,6 +102,29 @@ class ExecutionPlanSubmissionParityITCase {
             assertSameVertices(
                     runToCompletion(miniCluster, streamGraph()),
                     runToCompletion(miniCluster, streamGraph().getJobGraph()));
+        }
+    }
+
+    @TestTemplate
+    void testOverrideOnJobGraphWithForwardEdgeMismatchModeFail() throws Exception {
+        try (MiniCluster miniCluster =
+                ParallelismOverridesTestUtils.startMiniCluster(scheduler, Collections.emptyMap())) {
+            final JobGraph jobGraph = streamGraph().getJobGraph();
+            // The override turns the implicit source -> map forward edge into a parallelism
+            // mismatch
+            // the user never introduced, so it must not fail the job under FAIL.
+            jobGraph.getJobConfiguration()
+                    .set(
+                            PipelineOptions.FORWARD_EDGE_PARALLELISM_MISMATCH_MODE,
+                            ForwardEdgeParallelismMismatchMode.FAIL);
+            jobGraph.getJobConfiguration()
+                    .set(
+                            PipelineOptions.PARALLELISM_OVERRIDES,
+                            Collections.singletonMap(MAP_VERTEX_ID.toHexString(), "3"));
+
+            final ArchivedExecutionGraph graph = runToCompletion(miniCluster, jobGraph);
+
+            assertThat(graph.getAllVertices().get(MAP_VERTEX_ID).getParallelism()).isEqualTo(3);
         }
     }
 
