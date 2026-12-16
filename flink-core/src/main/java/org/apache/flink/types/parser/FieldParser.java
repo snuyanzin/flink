@@ -27,6 +27,7 @@ import org.apache.flink.types.IntValue;
 import org.apache.flink.types.LongValue;
 import org.apache.flink.types.ShortValue;
 import org.apache.flink.types.StringValue;
+import org.apache.flink.util.SwarUtils;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -197,15 +198,9 @@ public abstract class FieldParser<T> {
      * @return the end position of the string or -1 if an error occurred
      */
     protected final int nextStringEndPos(byte[] bytes, int startPos, int limit, byte[] delimiter) {
-        int endPos = startPos;
-
-        final int delimLimit = limit - delimiter.length + 1;
-
-        while (endPos < limit) {
-            if (endPos < delimLimit && delimiterNext(bytes, endPos, delimiter)) {
-                break;
-            }
-            endPos++;
+        int endPos = SwarUtils.indexOf(bytes, startPos, limit, delimiter);
+        if (endPos < 0) {
+            endPos = limit;
         }
 
         if (endPos == startPos) {
@@ -225,14 +220,9 @@ public abstract class FieldParser<T> {
         if (length <= 0) {
             throw new IllegalArgumentException("Invalid input: Empty string");
         }
-        int limitedLength = 0;
-        final byte delByte = (byte) delimiter;
-
-        while (limitedLength < length && bytes[startPos + limitedLength] != delByte) {
-            limitedLength++;
-        }
-
-        return limitedLength;
+        final int delimiterPos =
+                SwarUtils.indexOf(bytes, startPos, startPos + length, (byte) delimiter);
+        return delimiterPos < 0 ? length : delimiterPos - startPos;
     }
 
     /**

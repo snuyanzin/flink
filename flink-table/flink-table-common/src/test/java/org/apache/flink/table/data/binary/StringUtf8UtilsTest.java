@@ -75,7 +75,17 @@ class StringUtf8UtilsTest {
     }
 
     @ParameterizedTest(name = "{0}")
-    @ValueSource(strings = {"Hello, world", "Café au lait", "é", "a😀b"})
+    @ValueSource(
+            strings = {
+                "Hello, world",
+                "Café au lait",
+                "é",
+                "a😀b",
+                // the ends of the Latin-1 range, then past it
+                "\u0080\u00BF\u00C0\u00FF",
+                "ÿĀ",
+                "é€"
+            })
     void testDecodeUtf8RoundTrip(String input) {
         final byte[] b = input.getBytes(StandardCharsets.UTF_8);
         assertThat(StringUtf8Utils.decodeUTF8(b, 0, b.length)).isEqualTo(input);

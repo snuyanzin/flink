@@ -32,6 +32,12 @@ import static org.apache.flink.table.data.binary.BinarySegmentUtils.allocateReus
 @Internal
 public final class StringUtf8Utils {
 
+    private static final int MAX_LATIN1_LENGTH = 64 * 1024;
+
+    // Separate from BinarySegmentUtils' buffer, which may hold the input being decoded.
+    private static final ThreadLocal<byte[]> LATIN1_LOCAL =
+            ThreadLocal.withInitial(() -> new byte[MAX_LATIN1_LENGTH]);
+
     private StringUtf8Utils() {
         // do not instantiate
     }
@@ -42,11 +48,16 @@ public final class StringUtf8Utils {
 
     public static String decodeUTF8(byte[] input, int offset, int byteLen) {
         // Most real text is ASCII: route it to the JDK's compact-string path, which is a large win
-        // for longer strings. Anything with a multibyte sequence goes through the hand-rolled
-        // decoder; it beats the CharsetDecoder path for non-ASCII input.
+        // for longer strings. Latin-1 text decodes to one byte per char; anything else goes
+        // through the hand-rolled decoder, which beats the CharsetDecoder path for non-ASCII input.
         if (SwarUtils.isAscii(input, offset, byteLen)) {
             // Pure ASCII: bytes map 1:1 to chars; ISO-8859-1 is an intrinsic LATIN1 copy.
             return new String(input, offset, byteLen, StandardCharsets.ISO_8859_1);
+        }
+        final byte[] latin1 = byteLen <= MAX_LATIN1_LENGTH ? LATIN1_LOCAL.get() : new byte[byteLen];
+        final int latin1Len = decodeLatin1(input, offset, byteLen, latin1);
+        if (latin1Len >= 0) {
+            return new String(latin1, 0, latin1Len, StandardCharsets.ISO_8859_1);
         }
         char[] chars = allocateReuseChars(byteLen);
         int len = decodeUTF8Strict(input, offset, byteLen, chars);
@@ -55,6 +66,26 @@ public final class StringUtf8Utils {
             return new String(input, offset, byteLen, StandardCharsets.UTF_8);
         }
         return new String(chars, 0, len);
+    }
+
+    // One byte per char for text up to U+00FF; -1 on anything else, including malformed input.
+    private static int decodeLatin1(byte[] sa, int sp, int len, byte[] da) {
+        final int sl = sp + len;
+        int dp = 0;
+        while (sp < sl) {
+            final int b1 = sa[sp++];
+            if (b1 >= 0) {
+                da[dp++] = (byte) b1;
+            } else if ((b1 == (byte) 0xC2 || b1 == (byte) 0xC3)
+                    && sp < sl
+                    && (sa[sp] & 0xC0) == 0x80) {
+                // 110000xx 10xxxxxx -> xxxxxxxx
+                da[dp++] = (byte) (((b1 & 0x03) << 6) | (sa[sp++] & 0x3F));
+            } else {
+                return -1;
+            }
+        }
+        return dp;
     }
 
     public static int decodeUTF8Strict(byte[] sa, int sp, int len, char[] da) {
