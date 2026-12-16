@@ -494,8 +494,10 @@ public abstract class GenericCsvInputFormat<OT> extends DelimitedInputFormat<OT>
             // search for ending quote character, continue when it is escaped
             i++;
 
-            while (i < limit && (bytes[i] != quoteCharacter || bytes[i - 1] == BACKSLASH)) {
-                i++;
+            i = SwarUtils.indexOfUnescaped(bytes, i, limit, quoteCharacter, BACKSLASH);
+            if (i < 0) {
+                // no ending quote
+                return -1;
             }
             i++;
 
@@ -511,28 +513,9 @@ public abstract class GenericCsvInputFormat<OT> extends DelimitedInputFormat<OT>
             }
         } else {
             // field is not quoted
-            if (delim.length == 0) {
-                // an empty delimiter matches at once
-                return i;
-            }
-            // jump to each candidate first byte of the delimiter, a word at a time
-            while (i < delimLimit) {
-                final int found = SwarUtils.indexOf(bytes, i, delimLimit, delim[0]);
-                if (found < 0) {
-                    break;
-                }
-                // indexOf has matched the first byte
-                int k = 1;
-                while (k < delim.length && bytes[found + k] == delim[k]) {
-                    k++;
-                }
-                if (k == delim.length) {
-                    return found + delim.length;
-                }
-                i = found + 1;
-            }
-            // no delimiter found. We are at the end of the record
-            return limit;
+            final int found = SwarUtils.indexOf(bytes, i, limit, delim);
+            // no delimiter found: we are at the end of the record
+            return found < 0 ? limit : found + delim.length;
         }
     }
 

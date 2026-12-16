@@ -20,6 +20,7 @@ package org.apache.flink.types.parser;
 
 import org.apache.flink.annotation.PublicEvolving;
 import org.apache.flink.types.StringValue;
+import org.apache.flink.util.SwarUtils;
 
 /**
  * Converts a variable length field of a byte array into a {@link StringValue}. The byte contents
@@ -64,11 +65,9 @@ public class StringValueParser extends FieldParser<StringValue> {
             i++;
 
             // search for ending quote character, continue when it is escaped
-            while (i < limit && (bytes[i] != quoteCharacter || bytes[i - 1] == BACKSLASH)) {
-                i++;
-            }
+            i = SwarUtils.indexOfUnescaped(bytes, i, limit, quoteCharacter, BACKSLASH);
 
-            if (i == limit) {
+            if (i < 0) {
                 setErrorState(ParseErrorState.UNTERMINATED_QUOTED_STRING);
                 return -1;
             } else {
@@ -92,11 +91,9 @@ public class StringValueParser extends FieldParser<StringValue> {
         } else {
 
             // look for delimiter
-            while (i < delimLimit && !delimiterNext(bytes, i, delimiter)) {
-                i++;
-            }
+            i = SwarUtils.indexOf(bytes, i, limit, delimiter);
 
-            if (i >= delimLimit) {
+            if (i < 0) {
                 reusable.setValueAscii(bytes, startPos, limit - startPos);
                 return limit;
             } else {

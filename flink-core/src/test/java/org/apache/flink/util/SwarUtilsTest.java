@@ -109,6 +109,34 @@ class SwarUtilsTest {
         assertThat(SwarUtils.indexOf(bytes, 0, LENGTH, (byte) (b ^ 2))).isEqualTo(-1);
     }
 
+    // every byte before the '#' starts a partial match of the needle
+    @ParameterizedTest
+    @MethodSource("indices")
+    void testIndexOfNeedle(int index) {
+        final byte[] needle = {'|', '|', '#'};
+        final byte[] bytes = filled((byte) '|');
+        bytes[index] = '#';
+        assertThat(SwarUtils.indexOf(bytes, 0, LENGTH, needle))
+                .isEqualTo(index < 2 ? -1 : index - 2);
+        assertThat(SwarUtils.indexOf(bytes, 0, index, needle)).isEqualTo(-1);
+        assertThat(SwarUtils.indexOf(bytes, index, LENGTH, new byte[0])).isEqualTo(index);
+    }
+
+    @ParameterizedTest
+    @MethodSource("indices")
+    void testIndexOfUnescaped(int index) {
+        final byte[] bytes = filled((byte) 'x');
+        bytes[index] = '"';
+        bytes[LENGTH - 1] = '"';
+        assertThat(SwarUtils.indexOfUnescaped(bytes, 0, LENGTH, (byte) '"', (byte) '\\'))
+                .isEqualTo(index);
+        if (index > 0) {
+            bytes[index - 1] = '\\';
+            assertThat(SwarUtils.indexOfUnescaped(bytes, 0, LENGTH, (byte) '"', (byte) '\\'))
+                    .isEqualTo(index == LENGTH - 1 ? -1 : LENGTH - 1);
+        }
+    }
+
     static IntStream indices() {
         return IntStream.range(0, LENGTH);
     }

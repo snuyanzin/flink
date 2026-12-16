@@ -23,6 +23,7 @@ import org.apache.flink.annotation.Internal;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 
 /**
  * Scans of byte ranges that test 8 bytes at once as one {@code long} (SIMD within a register), so
@@ -92,6 +93,35 @@ public final class SwarUtils {
             }
         }
         return -1;
+    }
+
+    /**
+     * The index of the first {@code needle} in {@code bytes[from, end)}, or -1. An empty {@code
+     * needle} is found at {@code from}.
+     */
+    public static int indexOf(byte[] bytes, int from, int end, byte[] needle) {
+        if (needle.length == 0) {
+            return from;
+        }
+        final int last = end - needle.length + 1;
+        int i = indexOf(bytes, from, last, needle[0]);
+        while (i >= 0
+                && !Arrays.equals(bytes, i + 1, i + needle.length, needle, 1, needle.length)) {
+            i = indexOf(bytes, i + 1, last, needle[0]);
+        }
+        return i;
+    }
+
+    /**
+     * The index of the first {@code b} in {@code bytes[from, end)} not preceded by {@code escape},
+     * or -1.
+     */
+    public static int indexOfUnescaped(byte[] bytes, int from, int end, byte b, byte escape) {
+        int i = indexOf(bytes, from, end, b);
+        while (i > 0 && bytes[i - 1] == escape) {
+            i = indexOf(bytes, i + 1, end, b);
+        }
+        return i;
     }
 
     /**
