@@ -180,17 +180,20 @@ public class RowCsvInputFormat extends CsvInputFormat<Row> implements ResultType
             throws ParseException {
         byte[] fieldDelimiter = this.getFieldDelimiter();
         boolean[] fieldIncluded = this.fieldIncluded;
+        final FieldParser<?>[] parsers = this.getFieldParsers();
+        final boolean lenient = isLenient();
+        final int numFields = fieldIncluded.length;
 
         int startPos = offset;
         int limit = offset + numBytes;
 
         int field = 0;
         int output = 0;
-        while (field < fieldIncluded.length) {
+        while (field < numFields) {
 
             // check valid start position
-            if (startPos > limit || (startPos == limit && field != fieldIncluded.length - 1)) {
-                if (isLenient()) {
+            if (startPos > limit || (startPos == limit && field != numFields - 1)) {
+                if (lenient) {
                     return false;
                 } else {
                     throw new ParseException(
@@ -200,18 +203,14 @@ public class RowCsvInputFormat extends CsvInputFormat<Row> implements ResultType
 
             if (fieldIncluded[field]) {
                 // parse field
-                FieldParser<Object> parser =
-                        (FieldParser<Object>) this.getFieldParsers()[fieldPosMap[output]];
+                final int pos = fieldPosMap[output];
+                FieldParser<Object> parser = (FieldParser<Object>) parsers[pos];
                 int latestValidPos = startPos;
                 startPos =
                         parser.resetErrorStateAndParse(
-                                bytes,
-                                startPos,
-                                limit,
-                                fieldDelimiter,
-                                holders[fieldPosMap[output]]);
+                                bytes, startPos, limit, fieldDelimiter, holders[pos]);
 
-                if (!isLenient() && (parser.getErrorState() != FieldParser.ParseErrorState.NONE)) {
+                if (!lenient && (parser.getErrorState() != FieldParser.ParseErrorState.NONE)) {
                     // the error state EMPTY_COLUMN is ignored
                     if (parser.getErrorState() != FieldParser.ParseErrorState.EMPTY_COLUMN) {
                         throw new ParseException(
@@ -223,7 +222,7 @@ public class RowCsvInputFormat extends CsvInputFormat<Row> implements ResultType
                                         parser.getErrorState()));
                     }
                 }
-                holders[fieldPosMap[output]] = parser.getLastResult();
+                holders[pos] = parser.getLastResult();
 
                 // check parse result:
                 // the result is null if it is invalid
@@ -232,7 +231,7 @@ public class RowCsvInputFormat extends CsvInputFormat<Row> implements ResultType
                         || (emptyColumnAsNull
                                 && (parser.getErrorState()
                                         .equals(FieldParser.ParseErrorState.EMPTY_COLUMN)))) {
-                    holders[fieldPosMap[output]] = null;
+                    holders[pos] = null;
                     startPos = skipFields(bytes, latestValidPos, limit, fieldDelimiter);
                 }
                 output++;
@@ -248,11 +247,11 @@ public class RowCsvInputFormat extends CsvInputFormat<Row> implements ResultType
                                 "Unexpected parser position for column %1$s of row '%2$s'",
                                 field + 1, new String(bytes, offset, numBytes)));
             } else if (startPos == limit
-                    && field != fieldIncluded.length - 1
+                    && field != numFields - 1
                     && !FieldParser.endsWithDelimiter(bytes, startPos - 1, fieldDelimiter)) {
                 // We are at the end of the record, but not all fields have been read
                 // and the end is not a field delimiter indicating an empty last field.
-                if (isLenient()) {
+                if (lenient) {
                     return false;
                 } else {
                     throw new ParseException(
