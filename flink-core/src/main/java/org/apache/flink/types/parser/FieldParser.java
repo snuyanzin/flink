@@ -142,6 +142,10 @@ public abstract class FieldParser<T> {
      */
     public static final boolean delimiterNext(byte[] bytes, int startPos, byte[] delim) {
 
+        if (delim.length == 1) {
+            return bytes[startPos] == delim[0];
+        }
+
         for (int pos = 0; pos < delim.length; pos++) {
             // check each position
             if (delim[pos] != bytes[startPos + pos]) {
