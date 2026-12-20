@@ -16,395 +16,256 @@
  * limitations under the License.
  */
 
-package org.apache.flink.formats.csv;
+package org.apache.flink.table.sources.format;
 
-import org.apache.flink.api.common.typeinfo.BasicArrayTypeInfo;
-import org.apache.flink.api.common.typeinfo.PrimitiveArrayTypeInfo;
+import org.apache.flink.annotation.Internal;
+import org.apache.flink.api.common.io.ParseException;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
-import org.apache.flink.api.common.typeinfo.Types;
-import org.apache.flink.api.java.typeutils.ObjectArrayTypeInfo;
+import org.apache.flink.api.java.typeutils.ResultTypeQueryable;
 import org.apache.flink.api.java.typeutils.RowTypeInfo;
-import org.apache.flink.core.fs.FileInputSplit;
 import org.apache.flink.core.fs.Path;
 import org.apache.flink.types.Row;
-import org.apache.flink.util.jackson.JacksonMapperFactory;
+import org.apache.flink.types.parser.FieldParser;
 
-import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.JsonNode;
-import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.MappingIterator;
-import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.dataformat.csv.CsvSchema;
-
-import java.io.IOException;
-import java.io.Serializable;
-import java.lang.reflect.Array;
-import java.math.BigDecimal;
-import java.math.BigInteger;
-import java.sql.Date;
-import java.sql.Time;
-import java.sql.Timestamp;
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.Arrays;
-import java.util.NoSuchElementException;
-
-import static org.apache.flink.formats.common.TimeFormats.SQL_TIMESTAMP_FORMAT;
-import static org.apache.flink.formats.common.TimeFormats.SQL_TIMESTAMP_WITH_LOCAL_TIMEZONE_FORMAT;
-import static org.apache.flink.util.Preconditions.checkArgument;
-import static org.apache.flink.util.Preconditions.checkNotNull;
 
 /**
  * Input format that reads csv into {@link Row}.
  *
- * <p>Different from old csv {@code org.apache.flink.api.java.io.RowCsvInputFormat}: 1.New csv will
- * emit this row (Fill null the remaining fields) when row is too short. But Old csv will skip this
- * too short row. 2.New csv, escape char will be removed. But old csv will keep the escape char.
+ * <p>This class is copied from {@code flink-java} module and should be removed later.
  *
- * <p>These can be continuously improved in new csv input format: 1.New csv not support configure
- * comment char. The comment char is "#". 2.New csv not support configure multi chars field
- * delimiter. 3.New csv not support read first N, it will throw exception. 4.Only support configure
- * line delimiter: "\r" or "\n" or "\r\n".
+ * @deprecated All Flink DataSet APIs are deprecated since Flink 1.18 and will be removed in a
+ *     future Flink major version. You can still build your application in DataSet, but you should
+ *     move to either the DataStream and/or Table API.
+ * @see <a href="https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=158866741">
+ *     FLIP-131: Consolidate the user-facing Dataflow SDKs/APIs (and deprecate the DataSet API</a>
  */
-public class RowCsvInputFormat extends AbstractCsvInputFormat<Row> {
+@Deprecated
+@Internal
+public class RowCsvInputFormat extends CsvInputFormat<Row> implements ResultTypeQueryable<Row> {
 
     private static final long serialVersionUID = 1L;
 
-    private final TypeInformation[] fieldTypes;
+    private int arity;
+    private TypeInformation[] fieldTypeInfos;
+    private int[] fieldPosMap;
+    private boolean emptyColumnAsNull;
 
-    private final String[] selectedFieldNames;
-    private final boolean ignoreParseErrors;
-
-    /** Runtime instance that performs the actual work. */
-    private transient RuntimeConverter runtimeConverter;
-
-    private transient MappingIterator<JsonNode> iterator;
-
-    private transient boolean end;
-
-    private RowCsvInputFormat(
-            Path[] filePaths,
-            TypeInformation[] fieldTypes,
-            CsvSchema csvSchema,
+    public RowCsvInputFormat(
+            Path filePath,
+            TypeInformation[] fieldTypeInfos,
+            String lineDelimiter,
+            String fieldDelimiter,
             int[] selectedFields,
-            boolean ignoreParseErrors) {
-        super(filePaths, csvSchema);
+            boolean emptyColumnAsNull) {
 
-        this.fieldTypes = checkNotNull(fieldTypes);
-        checkArgument(fieldTypes.length == csvSchema.size());
-        this.ignoreParseErrors = ignoreParseErrors;
-        this.selectedFieldNames =
-                Arrays.stream(checkNotNull(selectedFields))
-                        .mapToObj(csvSchema::columnName)
-                        .toArray(String[]::new);
+        super(filePath);
+        this.arity = fieldTypeInfos.length;
+        if (arity != selectedFields.length) {
+            throw new IllegalArgumentException(
+                    "Number of field types and selected fields must be the same");
+        }
+
+        this.fieldTypeInfos = fieldTypeInfos;
+        this.fieldPosMap = toFieldPosMap(selectedFields);
+        this.emptyColumnAsNull = emptyColumnAsNull;
+
+        boolean[] fieldsMask = toFieldMask(selectedFields);
+
+        setDelimiter(lineDelimiter);
+        setFieldDelimiter(fieldDelimiter);
+        setFieldsGeneric(fieldsMask, extractTypeClasses(fieldTypeInfos));
     }
 
-    @Override
-    public void open(FileInputSplit split) throws IOException {
-        super.open(split);
-        prepareConverter();
-        this.iterator =
-                JacksonMapperFactory.createCsvMapper()
-                        .readerFor(JsonNode.class)
-                        .with(csvSchema)
-                        .readValues(csvInputStream);
+    public RowCsvInputFormat(
+            Path filePath,
+            TypeInformation[] fieldTypes,
+            String lineDelimiter,
+            String fieldDelimiter,
+            int[] selectedFields) {
+        this(filePath, fieldTypes, lineDelimiter, fieldDelimiter, selectedFields, false);
     }
 
-    private void prepareConverter() {
-        RuntimeConverter[] fieldConverters =
-                createFieldRuntimeConverters(ignoreParseErrors, fieldTypes);
-
-        this.runtimeConverter =
-                (node) -> {
-                    final int nodeSize = node.size();
-
-                    validateArity(csvSchema.size(), nodeSize, ignoreParseErrors);
-
-                    Row row = new Row(selectedFieldNames.length);
-                    for (int i = 0; i < Math.min(selectedFieldNames.length, nodeSize); i++) {
-                        // Jackson only supports mapping by name in the first level
-                        row.setField(
-                                i, fieldConverters[i].convert(node.get(selectedFieldNames[i])));
-                    }
-                    return row;
-                };
+    public RowCsvInputFormat(
+            Path filePath,
+            TypeInformation[] fieldTypes,
+            String lineDelimiter,
+            String fieldDelimiter) {
+        this(
+                filePath,
+                fieldTypes,
+                lineDelimiter,
+                fieldDelimiter,
+                sequentialScanOrder(fieldTypes.length));
     }
 
-    @Override
-    public boolean reachedEnd() {
-        return end;
+    public RowCsvInputFormat(Path filePath, TypeInformation[] fieldTypes, int[] selectedFields) {
+        this(filePath, fieldTypes, DEFAULT_LINE_DELIMITER, DEFAULT_FIELD_DELIMITER, selectedFields);
     }
 
-    @Override
-    public Row nextRecord(Row record) throws IOException {
-        Row returnRecord = null;
-        do {
-            try {
-                JsonNode root = iterator.nextValue();
-                returnRecord = (Row) runtimeConverter.convert(root);
-            } catch (NoSuchElementException e) {
-                end = true;
-            } catch (Throwable t) {
-                if (!ignoreParseErrors) {
-                    throw new IOException("Failed to deserialize CSV row.", t);
-                }
-            }
-        } while (returnRecord == null && !reachedEnd());
-
-        return returnRecord;
+    public RowCsvInputFormat(
+            Path filePath, TypeInformation[] fieldTypes, boolean emptyColumnAsNull) {
+        this(
+                filePath,
+                fieldTypes,
+                DEFAULT_LINE_DELIMITER,
+                DEFAULT_FIELD_DELIMITER,
+                sequentialScanOrder(fieldTypes.length),
+                emptyColumnAsNull);
     }
 
-    // --------------------------------------------------------------------------------------------
-
-    interface RuntimeConverter extends Serializable {
-        Object convert(JsonNode node);
+    public RowCsvInputFormat(Path filePath, TypeInformation[] fieldTypes) {
+        this(filePath, fieldTypes, false);
     }
 
-    private static RuntimeConverter createRowRuntimeConverter(
-            RowTypeInfo rowTypeInfo, boolean ignoreParseErrors, boolean isTopLevel) {
-        final TypeInformation<?>[] fieldTypes = rowTypeInfo.getFieldTypes();
-        final String[] fieldNames = rowTypeInfo.getFieldNames();
-
-        final RuntimeConverter[] fieldConverters =
-                createFieldRuntimeConverters(ignoreParseErrors, fieldTypes);
-
-        return assembleRowRuntimeConverter(
-                ignoreParseErrors, isTopLevel, fieldNames, fieldConverters);
-    }
-
-    static RuntimeConverter[] createFieldRuntimeConverters(
-            boolean ignoreParseErrors, TypeInformation<?>[] fieldTypes) {
-        final RuntimeConverter[] fieldConverters = new RuntimeConverter[fieldTypes.length];
+    private static Class<?>[] extractTypeClasses(TypeInformation[] fieldTypes) {
+        Class<?>[] classes = new Class<?>[fieldTypes.length];
         for (int i = 0; i < fieldTypes.length; i++) {
-            fieldConverters[i] = createNullableRuntimeConverter(fieldTypes[i], ignoreParseErrors);
+            classes[i] = fieldTypes[i].getTypeClass();
         }
-        return fieldConverters;
+        return classes;
     }
 
-    private static RuntimeConverter assembleRowRuntimeConverter(
-            boolean ignoreParseErrors,
-            boolean isTopLevel,
-            String[] fieldNames,
-            RuntimeConverter[] fieldConverters) {
-        final int rowArity = fieldNames.length;
-
-        return (node) -> {
-            final int nodeSize = node.size();
-
-            if (nodeSize != 0) {
-                validateArity(rowArity, nodeSize, ignoreParseErrors);
-            } else {
-                return null;
-            }
-
-            final Row row = new Row(rowArity);
-            for (int i = 0; i < Math.min(rowArity, nodeSize); i++) {
-                // Jackson only supports mapping by name in the first level
-                if (isTopLevel) {
-                    row.setField(i, fieldConverters[i].convert(node.get(fieldNames[i])));
-                } else {
-                    row.setField(i, fieldConverters[i].convert(node.get(i)));
-                }
-            }
-            return row;
-        };
+    private static int[] sequentialScanOrder(int arity) {
+        int[] sequentialOrder = new int[arity];
+        for (int i = 0; i < arity; i++) {
+            sequentialOrder[i] = i;
+        }
+        return sequentialOrder;
     }
 
-    private static RuntimeConverter createNullableRuntimeConverter(
-            TypeInformation<?> info, boolean ignoreParseErrors) {
-        final RuntimeConverter valueConverter = createRuntimeConverter(info, ignoreParseErrors);
-        return (node) -> {
-            if (node.isNull()) {
-                return null;
-            }
-            try {
-                return valueConverter.convert(node);
-            } catch (Throwable t) {
-                if (!ignoreParseErrors) {
-                    throw t;
-                }
-                return null;
-            }
-        };
+    private static boolean[] toFieldMask(int[] selectedFields) {
+        int maxField = 0;
+        for (int selectedField : selectedFields) {
+            maxField = Math.max(maxField, selectedField);
+        }
+        boolean[] mask = new boolean[maxField + 1];
+        Arrays.fill(mask, false);
+
+        for (int selectedField : selectedFields) {
+            mask[selectedField] = true;
+        }
+        return mask;
     }
 
-    private static RuntimeConverter createRuntimeConverter(
-            TypeInformation<?> info, boolean ignoreParseErrors) {
-        if (info.equals(Types.VOID)) {
-            return (node) -> null;
-        } else if (info.equals(Types.STRING)) {
-            return JsonNode::asText;
-        } else if (info.equals(Types.BOOLEAN)) {
-            return (node) -> Boolean.valueOf(node.asText().trim());
-        } else if (info.equals(Types.BYTE)) {
-            return (node) -> Byte.valueOf(node.asText().trim());
-        } else if (info.equals(Types.SHORT)) {
-            return (node) -> Short.valueOf(node.asText().trim());
-        } else if (info.equals(Types.INT)) {
-            return (node) -> Integer.valueOf(node.asText().trim());
-        } else if (info.equals(Types.LONG)) {
-            return (node) -> Long.valueOf(node.asText().trim());
-        } else if (info.equals(Types.FLOAT)) {
-            return (node) -> Float.valueOf(node.asText().trim());
-        } else if (info.equals(Types.DOUBLE)) {
-            return (node) -> Double.valueOf(node.asText().trim());
-        } else if (info.equals(Types.BIG_DEC)) {
-            return (node) -> new BigDecimal(node.asText().trim());
-        } else if (info.equals(Types.BIG_INT)) {
-            return (node) -> new BigInteger(node.asText().trim());
-        } else if (info.equals(Types.SQL_DATE)) {
-            return (node) -> Date.valueOf(node.asText());
-        } else if (info.equals(Types.SQL_TIME)) {
-            return (node) -> Time.valueOf(node.asText());
-        } else if (info.equals(Types.SQL_TIMESTAMP)) {
-            return (node) -> Timestamp.valueOf(node.asText());
-        } else if (info.equals(Types.LOCAL_DATE)) {
-            return (node) -> Date.valueOf(node.asText()).toLocalDate();
-        } else if (info.equals(Types.LOCAL_TIME)) {
-            return (node) -> Time.valueOf(node.asText()).toLocalTime();
-        } else if (info.equals(Types.LOCAL_DATE_TIME)) {
-            return (node) -> LocalDateTime.parse(node.asText().trim(), SQL_TIMESTAMP_FORMAT);
-        } else if (info.equals(Types.INSTANT)) {
-            return (node) ->
-                    LocalDateTime.parse(node.asText(), SQL_TIMESTAMP_WITH_LOCAL_TIMEZONE_FORMAT)
-                            .toInstant(ZoneOffset.UTC);
-        } else if (info instanceof RowTypeInfo) {
-            final RowTypeInfo rowTypeInfo = (RowTypeInfo) info;
-            return createRowRuntimeConverter(rowTypeInfo, ignoreParseErrors, false);
-        } else if (info instanceof BasicArrayTypeInfo) {
-            return createObjectArrayRuntimeConverter(
-                    ((BasicArrayTypeInfo<?, ?>) info).getComponentInfo(), ignoreParseErrors);
-        } else if (info instanceof ObjectArrayTypeInfo) {
-            return createObjectArrayRuntimeConverter(
-                    ((ObjectArrayTypeInfo<?, ?>) info).getComponentInfo(), ignoreParseErrors);
-        } else if (info instanceof PrimitiveArrayTypeInfo
-                && ((PrimitiveArrayTypeInfo) info).getComponentType() == Types.BYTE) {
-            return createByteArrayRuntimeConverter(ignoreParseErrors);
+    private static int[] toFieldPosMap(int[] selectedFields) {
+        int[] fieldIdxs = Arrays.copyOf(selectedFields, selectedFields.length);
+        Arrays.sort(fieldIdxs);
+
+        int[] fieldPosMap = new int[selectedFields.length];
+        for (int i = 0; i < selectedFields.length; i++) {
+            int pos = Arrays.binarySearch(fieldIdxs, selectedFields[i]);
+            fieldPosMap[pos] = i;
+        }
+
+        return fieldPosMap;
+    }
+
+    @Override
+    protected Row fillRecord(Row reuse, Object[] parsedValues) {
+        Row reuseRow;
+        if (reuse == null) {
+            reuseRow = new Row(arity);
         } else {
-            throw new RuntimeException("Unsupported type information '" + info + "'.");
+            reuseRow = reuse;
         }
+        for (int i = 0; i < parsedValues.length; i++) {
+            reuseRow.setField(i, parsedValues[i]);
+        }
+        return reuseRow;
     }
 
-    private static RuntimeConverter createObjectArrayRuntimeConverter(
-            TypeInformation<?> elementType, boolean ignoreParseErrors) {
-        final Class<?> elementClass = elementType.getTypeClass();
-        final RuntimeConverter elementConverter =
-                createNullableRuntimeConverter(elementType, ignoreParseErrors);
+    @Override
+    protected boolean parseRecord(Object[] holders, byte[] bytes, int offset, int numBytes)
+            throws ParseException {
+        byte[] fieldDelimiter = this.getFieldDelimiter();
+        boolean[] fieldIncluded = this.fieldIncluded;
+        final FieldParser<?>[] parsers = this.getFieldParsers();
+        final boolean lenient = isLenient();
+        final int numFields = fieldIncluded.length;
 
-        return (node) -> {
-            final int nodeSize = node.size();
-            final Object[] array = (Object[]) Array.newInstance(elementClass, nodeSize);
-            for (int i = 0; i < nodeSize; i++) {
-                array[i] = elementConverter.convert(node.get(i));
-            }
-            return array;
-        };
-    }
+        int startPos = offset;
+        int limit = offset + numBytes;
 
-    private static RuntimeConverter createByteArrayRuntimeConverter(boolean ignoreParseErrors) {
-        return (node) -> {
-            try {
-                return node.binaryValue();
-            } catch (IOException e) {
-                if (!ignoreParseErrors) {
-                    throw new RuntimeException("Unable to deserialize byte array.", e);
-                }
-                return null;
-            }
-        };
-    }
+        int field = 0;
+        int output = 0;
+        while (field < numFields) {
 
-    static void validateArity(int expected, int actual, boolean ignoreParseErrors) {
-        if (expected != actual && !ignoreParseErrors) {
-            throw new RuntimeException(
-                    "Row length mismatch. "
-                            + expected
-                            + " fields expected but was "
-                            + actual
-                            + ".");
-        }
-    }
-
-    /** Create a builder. */
-    public static Builder builder(TypeInformation<Row> typeInfo, Path... filePaths) {
-        return new Builder(typeInfo, filePaths);
-    }
-
-    /** A builder for creating a {@link RowCsvInputFormat}. */
-    public static class Builder implements Serializable {
-
-        private final Path[] filePaths;
-        private final TypeInformation[] fieldTypes;
-        private CsvSchema csvSchema;
-        private boolean ignoreParseErrors;
-        private int[] selectedFields;
-
-        /**
-         * Creates a row CSV input format for the given {@link TypeInformation} and file paths with
-         * optional parameters.
-         */
-        private Builder(TypeInformation<Row> typeInfo, Path... filePaths) {
-            checkNotNull(filePaths, "File paths must not be null.");
-            checkNotNull(typeInfo, "Type information must not be null.");
-
-            if (!(typeInfo instanceof RowTypeInfo)) {
-                throw new IllegalArgumentException("Row type information expected.");
-            }
-
-            this.filePaths = filePaths;
-            this.fieldTypes = ((RowTypeInfo) typeInfo).getFieldTypes();
-            this.csvSchema = CsvRowSchemaConverter.convert((RowTypeInfo) typeInfo);
-        }
-
-        public Builder setFieldDelimiter(char delimiter) {
-            this.csvSchema = this.csvSchema.rebuild().setColumnSeparator(delimiter).build();
-            return this;
-        }
-
-        public Builder setAllowComments(boolean allowComments) {
-            this.csvSchema = this.csvSchema.rebuild().setAllowComments(allowComments).build();
-            return this;
-        }
-
-        public Builder setArrayElementDelimiter(String delimiter) {
-            checkNotNull(delimiter, "Array element delimiter must not be null.");
-            this.csvSchema = this.csvSchema.rebuild().setArrayElementSeparator(delimiter).build();
-            return this;
-        }
-
-        public Builder setQuoteCharacter(char c) {
-            this.csvSchema = this.csvSchema.rebuild().setQuoteChar(c).build();
-            return this;
-        }
-
-        public Builder setEscapeCharacter(char c) {
-            this.csvSchema = this.csvSchema.rebuild().setEscapeChar(c).build();
-            return this;
-        }
-
-        public Builder setNullLiteral(String nullLiteral) {
-            checkNotNull(nullLiteral, "Null literal must not be null.");
-            this.csvSchema = this.csvSchema.rebuild().setNullValue(nullLiteral).build();
-            return this;
-        }
-
-        public Builder setIgnoreParseErrors(boolean ignoreParseErrors) {
-            this.ignoreParseErrors = ignoreParseErrors;
-            return this;
-        }
-
-        public Builder setSelectedFields(int[] selectedFields) {
-            this.selectedFields = selectedFields;
-            return this;
-        }
-
-        public RowCsvInputFormat build() {
-            if (selectedFields == null) {
-                selectedFields = new int[fieldTypes.length];
-                for (int i = 0; i < fieldTypes.length; i++) {
-                    selectedFields[i] = i;
+            // check valid start position
+            if (startPos > limit || (startPos == limit && field != numFields - 1)) {
+                if (lenient) {
+                    return false;
+                } else {
+                    throw new ParseException(
+                            "Row too short: " + new String(bytes, offset, numBytes, getCharset()));
                 }
             }
 
-            return new RowCsvInputFormat(
-                    filePaths, fieldTypes, csvSchema, selectedFields, ignoreParseErrors);
+            if (fieldIncluded[field]) {
+                // parse field
+                final int pos = fieldPosMap[output];
+                FieldParser<Object> parser = (FieldParser<Object>) parsers[pos];
+                int latestValidPos = startPos;
+                startPos =
+                        parser.resetErrorStateAndParse(
+                                bytes, startPos, limit, fieldDelimiter, holders[pos]);
+
+                if (!lenient && (parser.getErrorState() != FieldParser.ParseErrorState.NONE)) {
+                    // the error state EMPTY_COLUMN is ignored
+                    if (parser.getErrorState() != FieldParser.ParseErrorState.EMPTY_COLUMN) {
+                        throw new ParseException(
+                                String.format(
+                                        "Parsing error for column %1$s of row '%2$s' originated by %3$s: %4$s.",
+                                        field + 1,
+                                        new String(bytes, offset, numBytes),
+                                        parser.getClass().getSimpleName(),
+                                        parser.getErrorState()));
+                    }
+                }
+                holders[pos] = parser.getLastResult();
+
+                // check parse result:
+                // the result is null if it is invalid
+                // or empty with emptyColumnAsNull enabled
+                if (startPos < 0
+                        || (emptyColumnAsNull
+                                && (parser.getErrorState()
+                                        .equals(FieldParser.ParseErrorState.EMPTY_COLUMN)))) {
+                    holders[pos] = null;
+                    startPos = skipFields(bytes, latestValidPos, limit, fieldDelimiter);
+                }
+                output++;
+            } else {
+                // skip field
+                startPos = skipFields(bytes, startPos, limit, fieldDelimiter);
+            }
+
+            // check if something went wrong
+            if (startPos < 0) {
+                throw new ParseException(
+                        String.format(
+                                "Unexpected parser position for column %1$s of row '%2$s'",
+                                field + 1, new String(bytes, offset, numBytes)));
+            } else if (startPos == limit
+                    && field != numFields - 1
+                    && !FieldParser.endsWithDelimiter(bytes, startPos - 1, fieldDelimiter)) {
+                // We are at the end of the record, but not all fields have been read
+                // and the end is not a field delimiter indicating an empty last field.
+                if (lenient) {
+                    return false;
+                } else {
+                    throw new ParseException(
+                            "Row too short: " + new String(bytes, offset, numBytes));
+                }
+            }
+
+            field++;
         }
+        return true;
+    }
+
+    @Override
+    public TypeInformation<Row> getProducedType() {
+        return new RowTypeInfo(this.fieldTypeInfos);
     }
 }
