@@ -19,6 +19,7 @@
 package org.apache.flink.types.parser;
 
 import org.apache.flink.annotation.PublicEvolving;
+import org.apache.flink.util.SwarUtils;
 
 /**
  * Converts a variable length field of a byte array into a {@link String}. The byte contents between
@@ -86,8 +87,13 @@ public class StringParser extends FieldParser<String> {
         } else {
 
             // look for delimiter
-            while (i < delimLimit && !delimiterNext(bytes, i, delimiter)) {
-                i++;
+            if (delimiter.length == 1) {
+                final int found = SwarUtils.indexOf(bytes, i, delimLimit, delimiter[0]);
+                i = found >= 0 ? found : delimLimit;
+            } else {
+                while (i < delimLimit && !delimiterNext(bytes, i, delimiter)) {
+                    i++;
+                }
             }
 
             if (i >= delimLimit) {
