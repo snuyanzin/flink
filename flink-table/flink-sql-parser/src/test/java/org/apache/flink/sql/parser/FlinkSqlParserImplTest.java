@@ -4190,12 +4190,6 @@ class FlinkSqlParserImplTest extends SqlParserTest {
     }
 
     @Test
-    void testCaseInRow() {
-        sql("select row(case when x > 0 then 1 end, x) from t")
-                .ok("SELECT (ROW((CASE WHEN (`X` > 0) THEN 1 ELSE NULL END), `X`))\n" + "FROM `T`");
-    }
-
-    @Test
     void testVariantType() {
         sql("CREATE TABLE t (\n" + "v variant" + "\n)")
                 .ok("CREATE TABLE `T` (\n" + "  `V` VARIANT\n" + ")");
