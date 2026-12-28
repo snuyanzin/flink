@@ -69,6 +69,7 @@ import org.apache.calcite.rel.metadata.RelMdUtil;
 import org.apache.calcite.rel.metadata.RelMetadataQuery;
 import org.apache.calcite.rel.rules.CoreRules;
 import org.apache.calcite.rel.rules.FilterCorrelateRule;
+import org.apache.calcite.rel.rules.FilterJoinRule;
 import org.apache.calcite.rel.rules.FilterProjectTransposeRule;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
@@ -139,10 +140,10 @@ import static org.apache.calcite.linq4j.Nullness.castNonNull;
  * <p>TODO:
  *
  * <ol>
- *   <li>Was changed within FLINK-29280, FLINK-28682, FLINK-35804: Line 287 ~ 293, Line 332 ~ 347
- *   <li>Should be removed after fix of FLINK-29540: Line 352 ~ 358
- *   <li>Should be removed after fix of FLINK-29540: Line 368 ~ 374
- *   <li>Backport of CALCITE-7698, should be removed after upgrading Calcite: Line 3999 ~ 4001
+ *   <li>Was changed within FLINK-29280, FLINK-28682, FLINK-35804: Line 288 ~ 294, Line 356 ~ 371
+ *   <li>Should be removed after fix of FLINK-29540: Line 376 ~ 382
+ *   <li>Should be removed after fix of FLINK-29540: Line 392 ~ 398
+ *   <li>Backport of CALCITE-7698, should be removed after upgrading Calcite: Line 4023 ~ 4025
  * </ol>
  */
 public class RelDecorrelator implements ReflectiveVisitor {
@@ -327,6 +328,29 @@ public class RelDecorrelator implements ReflectiveVisitor {
                             .addRuleInstance(
                                     AdjustProjectForCountAggregateRule.DEFAULT_WITH_FAVLOR
                                             .withRelBuilderFactory(f)
+                                            .toRule())
+                            .addRuleInstance(
+                                    FilterJoinRule.FilterIntoJoinRule.FilterIntoJoinRuleConfig
+                                            .DEFAULT
+                                            .withRelBuilderFactory(f)
+                                            .withOperandSupplier(
+                                                    b0 ->
+                                                            b0.operand(Filter.class)
+                                                                    .oneInput(
+                                                                            b1 ->
+                                                                                    b1.operand(
+                                                                                                    Join
+                                                                                                            .class)
+                                                                                            .anyInputs()))
+                                            .withDescription("FilterJoinRule:filter")
+                                            .as(
+                                                    FilterJoinRule.FilterIntoJoinRule
+                                                            .FilterIntoJoinRuleConfig.class)
+                                            .withSmart(true)
+                                            .withPredicate((join, joinType, exp) -> true)
+                                            .as(
+                                                    FilterJoinRule.FilterIntoJoinRule
+                                                            .FilterIntoJoinRuleConfig.class)
                                             .toRule())
                             .addRuleInstance(
                                     // ----- FLINK MODIFICATION BEGIN -----
